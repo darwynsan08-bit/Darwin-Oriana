@@ -2,6 +2,7 @@ const http = require('http');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -90,6 +91,49 @@ function formatUptime(sec) {
   return `${d}ي ${h}س ${m}د ${s}ث`;
 }
 
+let botProc = null;
+let botStatus = 'stopped';
+let botLogs = [];
+
+function pushLog(line) {
+  botLogs.push(`[${new Date().toISOString().slice(11, 19)}] ${String(line).trim()}`);
+  if (botLogs.length > 120) botLogs.shift();
+}
+
+function startBot() {
+  if (!fs.existsSync(path.join(__dirname, 'index.js'))) {
+    botStatus = 'missing_index';
+    pushLog('index.js غير موجود');
+    return { ok: false, status: botStatus };
+  }
+  if (botProc && !botProc.killed) {
+    return { ok: true, status: 'running', pid: botProc.pid };
+  }
+  botStatus = 'starting';
+  pushLog('تشغيل index.js...');
+  botProc = spawn('node', ['index.js'], { cwd: __dirname, env: process.env });
+  botStatus = 'running';
+  botProc.stdout.on('data', (d) => pushLog(d.toString()));
+  botProc.stderr.on('data', (d) => pushLog('ERR: ' + d.toString()));
+  botProc.on('exit', (codeExit) => {
+    botStatus = 'stopped';
+    botProc = null;
+    pushLog(`توقف index.js (code ${codeExit})`);
+  });
+  return { ok: true, status: 'running', pid: botProc.pid };
+}
+
+function stopBot() {
+  if (botProc && !botProc.killed) {
+    botProc.kill('SIGTERM');
+    botStatus = 'stopping';
+    pushLog('إيقاف index.js...');
+    return { ok: true, status: 'stopping' };
+  }
+  botStatus = 'stopped';
+  return { ok: true, status: 'stopped' };
+}
+
 const server = http.createServer(async (req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
   const session = getSession(req);
@@ -150,6 +194,21 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { ok: true }, {
       'Set-Cookie': 'oriana_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0'
     });
+  }
+
+  if (req.method === 'GET' && urlPath === '/api/bot/status') {
+    if (!session) return sendJson(res, 401, { error: 'يرجى تسجيل الدخول أولاً.' });
+    return sendJson(res, 200, { status: botStatus, pid: botProc ? botProc.pid : null, logs: botLogs.slice(-40) });
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/bot/start') {
+    if (!session) return sendJson(res, 401, { error: 'يرجى تسجيل الدخول أولاً.' });
+    return sendJson(res, 200, startBot());
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/bot/stop') {
+    if (!session) return sendJson(res, 401, { error: 'يرجى تسجيل الدخول أولاً.' });
+    return sendJson(res, 200, stopBot());
   }
 
   if (req.method === 'GET' && urlPath === '/api/overview') {
@@ -224,7 +283,8 @@ const server = http.createServer(async (req, res) => {
       }
       if (fs.existsSync(APPSTATE_PATH)) fs.copyFileSync(APPSTATE_PATH, BACKUP_PATH);
       fs.writeFileSync(APPSTATE_PATH, JSON.stringify(parsed, null, 2), 'utf8');
-      return sendJson(res, 200, { ok: true, count: parsed.length });
+      const botRun = startBot();
+      return sendJson(res, 200, { ok: true, count: parsed.length, bot: botRun });
     } catch (err) {
       if (err && err.message === 'PAYLOAD_TOO_LARGE') {
         return sendJson(res, 413, { error: 'حجم البيانات كبير جداً.' });
