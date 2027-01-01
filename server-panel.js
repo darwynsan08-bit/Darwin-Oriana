@@ -1,5 +1,3 @@
-cd ~/Darwin-Oriana
-cat <<'EOF' > ./server-panel.js
 const http = require('http');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -258,4 +256,3 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`Rose Oriana Panel running on http://0.0.0.0:${PORT}`);
 });
-EOF
